@@ -1,0 +1,24 @@
+{
+	"name": "moodletocalendar",
+	"version": "1.0.0",
+	"private": true,
+	"description": "Sync Moodle assignments to Google Calendar",
+	"main": "dist/cli.js",
+	"scripts": {
+		"build": "tsc -p tsconfig.json",
+		"sync:once": "node dist/cli.js sync:once",
+		"sync:daemon": "node dist/cli.js sync:daemon",
+		"google:get-refresh-token": "node dist/scripts/google-refresh-token.js"
+	},
+	"dependencies": {
+		"better-sqlite3": "^12.6.2",
+		"dotenv": "^16.6.1",
+		"googleapis": "^171.4.0",
+		"zod": "^4.3.6"
+	},
+	"devDependencies": {
+		"@types/better-sqlite3": "^7.6.12",
+		"@types/node": "^25.3.3",
+		"typescript": "^5.9.3"
+	}
+}
