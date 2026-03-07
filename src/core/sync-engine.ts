@@ -1,177 +1,101 @@
-import { normalizeAssignments } from "./normalizer.js";
-import { sha256 } from "../utils/hash.js";
-import type { Logger, NormalizedAssignment, SyncSummary } from "../types.js";
-import { MoodleClient } from "../clients/moodle-client.js";
-import { GoogleCalendarClient } from "../clients/google-calendar-client.js";
-import { StateStore } from "../store/state-store.js";
+import { randomUUID } from "node:crypto";
+import { runSync } from "./run-sync.js";
+import { SystemClock } from "./system-clock.js";
+import type {
+  AssignmentSource,
+  CalendarTarget,
+  Clock,
+  RunLockRepository,
+  StateRepository
+} from "./ports.js";
+import type { Logger, RunSummaryRecord } from "../types.js";
 
 interface SyncEngineOptions {
   baseUrl: string;
-  moodleClient: MoodleClient;
-  googleClient: GoogleCalendarClient;
-  stateStore: StateStore;
+  source: AssignmentSource;
+  target: CalendarTarget;
+  stateRepository: StateRepository;
   logger: Logger;
-}
-
-function assignmentHash(assignment: NormalizedAssignment): string {
-  return sha256(
-    JSON.stringify({
-      sourceId: assignment.sourceId,
-      title: assignment.title,
-      description: assignment.description,
-      courseName: assignment.courseName,
-      dueAt: assignment.dueAt,
-      active: assignment.active,
-      url: assignment.url,
-      updatedAt: assignment.updatedAt
-    })
-  );
+  lockRepository?: RunLockRepository;
+  clock?: Clock;
+  lockHeartbeatMs?: number;
 }
 
 export class SyncEngine {
   private readonly baseUrl: string;
-  private readonly moodleClient: MoodleClient;
-  private readonly googleClient: GoogleCalendarClient;
-  private readonly stateStore: StateStore;
+  private readonly source: AssignmentSource;
+  private readonly target: CalendarTarget;
+  private readonly stateRepository: StateRepository;
   private readonly logger: Logger;
+  private readonly lockRepository?: RunLockRepository;
+  private readonly clock: Clock;
+  private readonly lockHeartbeatMs: number;
 
-  constructor(opts: SyncEngineOptions) {
-    this.baseUrl = opts.baseUrl;
-    this.moodleClient = opts.moodleClient;
-    this.googleClient = opts.googleClient;
-    this.stateStore = opts.stateStore;
-    this.logger = opts.logger;
+  constructor(options: SyncEngineOptions) {
+    this.baseUrl = options.baseUrl;
+    this.source = options.source;
+    this.target = options.target;
+    this.stateRepository = options.stateRepository;
+    this.logger = options.logger;
+    this.lockRepository = options.lockRepository;
+    this.clock = options.clock ?? new SystemClock();
+    this.lockHeartbeatMs = options.lockHeartbeatMs ?? 30_000;
   }
 
-  async runSync(): Promise<SyncSummary> {
-    const startedAt = new Date().toISOString();
-    const summary: SyncSummary = {
-      startedAt,
-      finishedAt: startedAt,
-      totalFetched: 0,
-      created: 0,
-      updated: 0,
-      cancelled: 0,
-      skipped: 0,
-      noDue: 0,
-      errors: 0
+  async runSync(): Promise<RunSummaryRecord> {
+    const runId = randomUUID();
+    const startedAt = this.clock.now().toISOString();
+    const context = {
+      runId,
+      logger: this.logger.child({ runId }),
+      clock: this.clock
     };
 
-    this.logger.info("sync.start", { startedAt });
-
-    try {
-      const rows = await this.moodleClient.fetchAssignments();
-      const normalized = normalizeAssignments(this.baseUrl, rows);
-      summary.totalFetched = normalized.length;
-
-      const calendarEvents = await this.googleClient.listManagedEvents();
-      const stateMap = this.stateStore.getAllStates();
-      const activeIncomingIds = new Set<string>();
-
-      for (const assignment of normalized) {
-        if (!assignment.active) {
-          continue;
-        }
-
-        activeIncomingIds.add(assignment.sourceId);
-        if (!assignment.dueAt) {
-          summary.noDue += 1;
-        }
-
-        const hash = assignmentHash(assignment);
-        const existingState = stateMap.get(assignment.sourceId);
-        let existingEvent = calendarEvents.get(assignment.sourceId);
-
-        if (!existingEvent && existingState?.googleEventId) {
-          existingEvent = (await this.googleClient.getEventById(existingState.googleEventId)) ?? undefined;
-        }
-
-        const noChanges = Boolean(existingEvent) && existingState?.payloadHash === hash;
-
-        if (noChanges && existingState) {
-          summary.skipped += 1;
-          this.stateStore.upsertState({
-            sourceId: assignment.sourceId,
-            googleEventId: existingState.googleEventId,
-            payloadHash: hash,
-            status: assignment.dueAt ? "active" : "no_due",
-            lastSeenAt: new Date().toISOString(),
-            updatedAt: existingState.updatedAt
-          });
-          continue;
-        }
-
-        try {
-          const upserted = await this.googleClient.upsertEvent(
-            assignment,
-            existingEvent?.id ?? existingState?.googleEventId
-          );
-          if (!upserted.id) {
-            throw new Error(`Google event ID missing for ${assignment.sourceId}`);
-          }
-
-          const isCreate = !existingEvent && !existingState;
-          if (isCreate) {
-            summary.created += 1;
-          } else {
-            summary.updated += 1;
-          }
-
-          this.stateStore.upsertState({
-            sourceId: assignment.sourceId,
-            googleEventId: upserted.id,
-            payloadHash: hash,
-            status: assignment.dueAt ? "active" : "no_due",
-            lastSeenAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          });
-        } catch (error) {
-          summary.errors += 1;
-          this.logger.error("sync.assignment_failed", {
-            sourceId: assignment.sourceId,
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-      }
-
-      const knownIds = new Set<string>([...stateMap.keys(), ...calendarEvents.keys()]);
-      for (const knownId of knownIds) {
-        if (activeIncomingIds.has(knownId)) {
-          continue;
-        }
-
-        const knownEvent = calendarEvents.get(knownId);
-        const knownState = stateMap.get(knownId);
-        const eventId = knownEvent?.id ?? knownState?.googleEventId;
-
-        if (!eventId) {
-          this.stateStore.removeState(knownId);
-          continue;
-        }
-
-        try {
-          await this.googleClient.cancelEvent(eventId);
-          this.stateStore.removeState(knownId);
-          summary.cancelled += 1;
-        } catch (error) {
-          summary.errors += 1;
-          this.logger.error("sync.cancellation_failed", {
-            sourceId: knownId,
-            eventId,
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-      }
-    } catch (error) {
-      summary.errors += 1;
-      this.logger.error("sync.failed", {
-        error: error instanceof Error ? error.message : String(error)
-      });
+    const lock = this.lockRepository ? await this.lockRepository.acquire(runId, context) : null;
+    if (this.lockRepository && !lock) {
+      const summary: RunSummaryRecord = {
+        runId,
+        startedAt,
+        finishedAt: startedAt,
+        durationMs: 0,
+        totalFetched: 0,
+        created: 0,
+        updated: 0,
+        cancelled: 0,
+        skipped: 0,
+        noDue: 0,
+        errors: 0,
+        fatal: false,
+        partialFailures: false,
+        lastErrorCode: null
+      };
+      await this.stateRepository.saveRunSummary(summary);
+      context.logger.warn("sync.lock_unavailable", {});
+      return summary;
     }
 
-    summary.finishedAt = new Date().toISOString();
-    this.stateStore.saveRunSummary(summary);
-    this.logger.info("sync.finish", { ...summary });
-    return summary;
+    const heartbeatId =
+      lock && this.lockRepository
+        ? setInterval(() => {
+            void this.lockRepository?.heartbeat(lock.token, context);
+          }, this.lockHeartbeatMs)
+        : null;
+
+    try {
+      return await runSync({
+        baseUrl: this.baseUrl,
+        source: this.source,
+        target: this.target,
+        stateRepository: this.stateRepository,
+        context
+      });
+    } finally {
+      if (heartbeatId) {
+        clearInterval(heartbeatId);
+      }
+      if (lock && this.lockRepository) {
+        await this.lockRepository.release(lock.token, context);
+      }
+    }
   }
 }

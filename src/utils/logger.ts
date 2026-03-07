@@ -1,4 +1,11 @@
-﻿import type { Logger } from "../types.js";
+﻿import type { Logger, LogLevel } from "../types.js";
+
+const LOG_LEVEL_ORDER: Record<LogLevel, number> = {
+  debug: 10,
+  info: 20,
+  warn: 30,
+  error: 40
+};
 
 function write(level: string, message: string, meta?: Record<string, unknown>): void {
   const payload = {
@@ -10,15 +17,41 @@ function write(level: string, message: string, meta?: Record<string, unknown>): 
   console.log(JSON.stringify(payload));
 }
 
-export const logger: Logger = {
-  info(message, meta) {
-    write("info", message, meta);
-  },
-  warn(message, meta) {
-    write("warn", message, meta);
-  },
-  error(message, meta) {
-    write("error", message, meta);
-  }
-};
+function shouldWrite(level: LogLevel, minimumLevel: LogLevel): boolean {
+  return LOG_LEVEL_ORDER[level] >= LOG_LEVEL_ORDER[minimumLevel];
+}
+
+export function createLogger(minimumLevel: LogLevel = "info", bindings?: Record<string, unknown>): Logger {
+  return {
+    child(extraBindings) {
+      return createLogger(minimumLevel, { ...bindings, ...extraBindings });
+    },
+    info(message, meta) {
+      if (shouldWrite("info", minimumLevel)) {
+        write("info", message, {
+          ...(bindings ?? {}),
+          ...(meta ?? {})
+        });
+      }
+    },
+    warn(message, meta) {
+      if (shouldWrite("warn", minimumLevel)) {
+        write("warn", message, {
+          ...(bindings ?? {}),
+          ...(meta ?? {})
+        });
+      }
+    },
+    error(message, meta) {
+      if (shouldWrite("error", minimumLevel)) {
+        write("error", message, {
+          ...(bindings ?? {}),
+          ...(meta ?? {})
+        });
+      }
+    }
+  };
+}
+
+export const logger: Logger = createLogger();
 
