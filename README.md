@@ -1,54 +1,80 @@
 # Moodle -> Google Calendar Sync
 
-Sincroniza entregas de Moodle a Google Calendar (crear, actualizar, cancelar).
+Node.js service that syncs Moodle assignments to Google Calendar by creating, updating, or cancelling managed events. It includes SQLite state tracking, retry logic, an execution lock, and a daemon mode for long-running deployments.
 
-## Requisitos
+## Requirements
 
-- Bun 1.3+
 - Node.js 20+
-- Credenciales Moodle
-- OAuth de Google Calendar
+- npm 10+
+- Valid Moodle credentials
+- Google Calendar OAuth credentials
 
 ## Setup
 
-1. Copia `.env.example` a `.env`.
-2. Instala dependencias:
+1. Copy `.env.example` to `.env`.
+2. Install dependencies:
 
 ```bash
-bun i
+npm install
 ```
-
-## Obtener refresh token de Google
+3. Build the project:
 
 ```bash
-bun run google:get-refresh-token
+npm run build
 ```
 
-- Registra en Google Cloud este redirect URI exacto:
+## Get a Google refresh token
+
+```bash
+npm run google:get-refresh-token
+```
+
+- Register this exact redirect URI in Google Cloud:
   - `http://127.0.0.1:53682/oauth2callback`
-- Copia el valor mostrado y guárdalo en `GOOGLE_REFRESH_TOKEN`.
+- Copy the printed value and save it as `GOOGLE_REFRESH_TOKEN`.
 
-## Ejecutar
+## Run
 
-Una sincronización:
-
-```bash
-bun run sync:once
-```
-
-Modo daemon:
+Run a single sync:
 
 ```bash
-bun run sync:daemon
+npm run sync:once
 ```
 
-## Variables
+Run in daemon mode:
+
+```bash
+npm run sync:daemon
+```
+
+Run a health check:
+
+```bash
+npm run doctor
+```
+
+Show the latest recorded status:
+
+```bash
+npm run status
+```
+
+## Main environment variables
 
 - `MOODLE_BASE_URL`, `MOODLE_USERNAME`, `MOODLE_PASSWORD`, `MOODLE_SERVICE`
+- `MOODLE_REQUEST_TIMEOUT_MS`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GOOGLE_REFRESH_TOKEN`
-- `GOOGLE_CALENDAR_ID`, `GOOGLE_TIMEZONE`
-- `SYNC_INTERVAL_MINUTES`, `NO_DUE_COLOR_ID`, `CANCEL_MODE`, `STATE_DB_PATH`
+- `GOOGLE_CALENDAR_ID`, `GOOGLE_TIMEZONE`, `GOOGLE_REQUEST_TIMEOUT_MS`
+- `SYNC_INTERVAL_MINUTES`, `SYNC_RETRY_MAX_ATTEMPTS`, `SYNC_RETRY_BASE_MS`, `SYNC_JITTER_SECONDS`
+- `NO_DUE_COLOR_ID`, `CANCEL_MODE`, `STATE_DB_PATH`, `LOCK_STALE_MINUTES`, `LOG_LEVEL`
 
-## Comportamiento sin fecha
+## Operations
 
-Las tareas sin deadline en Moodle se crean como evento all-day con prefijo `[SIN FECHA]`.
+- Local state is stored in SQLite at `STATE_DB_PATH` with a versioned schema.
+- The daemon uses a persistent lock so two sync runs do not overlap.
+- `doctor` and `status` read from the same operational state used by the service.
+- For `systemd` deployment, see [docs/operations/systemd.md](/home/klepto/programacion/moodletocalendar/docs/operations/systemd.md).
+
+## Assignments without a due date
+
+Assignments without a deadline in Moodle are created as all-day events with the `[SIN FECHA]` prefix.

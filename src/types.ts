@@ -1,4 +1,7 @@
 export type CancelMode = "cancel" | "delete";
+export type LogLevel = "debug" | "info" | "warn" | "error";
+export type AssignmentSyncStatus = "active" | "no_due";
+export type AssignmentSyncResult = "created" | "updated" | "skipped" | "cancelled" | "failed";
 
 export interface MoodleAssignmentRaw {
   id: number;
@@ -29,14 +32,21 @@ export interface AssignmentState {
   sourceId: string;
   googleEventId: string;
   payloadHash: string;
-  status: "active" | "no_due";
+  status: AssignmentSyncStatus;
   lastSeenAt: string;
   updatedAt: string;
+  failureCount?: number;
+  lastError?: string | null;
+  lastErrorCode?: string | null;
+  lastResult?: AssignmentSyncResult;
+  sourceSnapshotHash?: string;
 }
 
 export interface SyncSummary {
+  runId?: string;
   startedAt: string;
   finishedAt: string;
+  durationMs?: number;
   totalFetched: number;
   created: number;
   updated: number;
@@ -44,9 +54,15 @@ export interface SyncSummary {
   skipped: number;
   noDue: number;
   errors: number;
+  fatal?: boolean;
+  partialFailures?: boolean;
+  lastErrorCode?: string | null;
 }
 
+export type RunSummaryRecord = SyncSummary;
+
 export interface Logger {
+  child(bindings: Record<string, unknown>): Logger;
   info(message: string, meta?: Record<string, unknown>): void;
   warn(message: string, meta?: Record<string, unknown>): void;
   error(message: string, meta?: Record<string, unknown>): void;
