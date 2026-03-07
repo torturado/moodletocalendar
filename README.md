@@ -73,7 +73,7 @@ npm run status
 - Local state is stored in SQLite at `STATE_DB_PATH` with a versioned schema.
 - The daemon uses a persistent lock so two sync runs do not overlap.
 - `doctor` and `status` read from the same operational state used by the service.
-- For `systemd` deployment, see [docs/operations/systemd.md](/home/klepto/programacion/moodletocalendar/docs/operations/systemd.md).
+- For `systemd` deployment, see [docs/operations/systemd.md](docs/operations/systemd.md).
 
 ## Assignments without a due date
 
